@@ -3,16 +3,16 @@ services:
     build: ./clipbridge
     env_file: .env
     ports:
-      # Loopback only. The Cloudflare tunnel is the sole external route, so
-      # nothing is reachable from the LAN broadcast domain by accident.
+      # Loopback only, and load-bearing: cloudflared runs as a host service
+      # (systemd), so this published port is the sole path in. The tunnel is
+      # the only external route, so nothing is reachable from the LAN broadcast
+      # domain by accident. The Zero Trust public hostname points at
+      # http://127.0.0.1:8090.
       - "127.0.0.1:8090:8080"
     mem_limit: 512m
     read_only: true
     restart: unless-stopped
-    networks: [tunnel]
 
-
-networks:
-  tunnel:
-    # Already created by the rest of the stack.
-    external: true
+# No networks stanza on purpose. Joining an external `tunnel` network is for a
+# containerised cloudflared reaching this by service name; with a host-service
+# cloudflared it buys nothing and makes `up` fail if that network is absent.
