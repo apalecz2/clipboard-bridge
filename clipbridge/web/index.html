@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>clipbridge</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+
+<div id="login" class="gate" hidden>
+  <form id="login-form" class="gate-card">
+    <h1 class="gate-title">clipbridge</h1>
+    <p class="gate-sub">Shared clipboard. Nothing is written to disk.</p>
+    <label class="field">
+      <span class="field-label">Password</span>
+      <input id="login-password" type="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn btn-primary" type="submit" id="login-submit">Unlock</button>
+    <p class="gate-error" id="login-error" role="alert" hidden></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="brand-name">clipbridge</span>
+    </div>
+    <div class="topbar-right">
+      <div class="conn" id="conn" data-state="connecting">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="conn-label" id="conn-label">connecting</span>
+      </div>
+      <button class="btn btn-ghost" id="qr-open" type="button" title="Show QR code for this URL">QR</button>
+      <button class="btn btn-ghost" id="logout" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel panel-text">
+      <div class="panel-head">
+        <h2 class="panel-title">Text</h2>
+        <div class="panel-actions">
+          <span class="meta" id="text-meta">0 chars</span>
+          <span class="sync" id="sync-state" data-state="idle">synced</span>
+          <button class="btn btn-ghost" id="copy" type="button">Copy</button>
+          <button class="btn btn-ghost" id="clear" type="button">Clear</button>
+        </div>
+      </div>
+      <textarea id="text" class="editor" spellcheck="false" autocomplete="off"
+        placeholder="Paste here. Every open device sees it immediately.&#10;&#10;Ctrl+V an image or drop a file anywhere to share it for a few minutes."></textarea>
+    </section>
+
+    <aside class="side">
+      <section class="panel panel-files">
+        <div class="panel-head">
+          <h2 class="panel-title">Files</h2>
+          <div class="panel-actions">
+            <span class="meta" id="files-meta"></span>
+            <button class="btn btn-ghost" id="pick" type="button">Add</button>
+          </div>
+        </div>
+        <input id="file-input" type="file" class="hidden-input" multiple>
+        <ul class="files" id="files"></ul>
+        <p class="empty" id="files-empty">No files. Paste a screenshot or drop one anywhere on the page.</p>
+      </section>
+
+      <section class="panel panel-history">
+        <div class="panel-head">
+          <h2 class="panel-title">History</h2>
+          <span class="meta" id="history-meta"></span>
+        </div>
+        <ul class="history" id="history"></ul>
+        <p class="empty" id="history-empty">Previous values show up here.</p>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footnote">
+    In-memory only &middot; files expire on a timer &middot; a restart wipes everything
+  </footer>
+</div>
+
+<div class="drop-veil" id="drop-veil" hidden><span>Drop to share</span></div>
+
+<div class="qr-veil" id="qr-veil" hidden>
+  <div class="qr-card">
+    <div id="qr-code" class="qr-code"></div>
+    <p class="qr-url" id="qr-url"></p>
+    <button class="btn btn-ghost" id="qr-close" type="button">Close</button>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="/qr.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

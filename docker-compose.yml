@@ -1,0 +1,18 @@
+services:
+  clipbridge:
+    build: ./clipbridge
+    env_file: .env
+    ports:
+      # Loopback only. The Cloudflare tunnel is the sole external route, so
+      # nothing is reachable from the LAN broadcast domain by accident.
+      - "127.0.0.1:8090:8080"
+    mem_limit: 512m
+    read_only: true
+    restart: unless-stopped
+    networks: [tunnel]
+
+
+networks:
+  tunnel:
+    # Already created by the rest of the stack.
+    external: true
