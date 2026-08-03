@@ -1,52 +1,44 @@
-# Exposing clipbridge over the Cloudflare tunnel
+# Deploying clipbridge
 
-Getting `clip.aidenpaleczny.com` pointed at the container, on the box that
-already runs the tunnel. Assumes the tunnel and the domain are working for the
-other services; this only adds a hostname to them.
+How `clip.aidenpaleczny.com` is served: one container on the home server,
+published on loopback, reached by the cloudflared that already runs on the box.
 
-Pick any subdomain — `clip` is used throughout below.
+```
+browser / phone → Cloudflare edge → Access policy → tunnel
+                → cloudflared (systemd, on the box) → 127.0.0.1:8090 → container
+```
+
+The tunnel and the domain were already working for the other services. Adding
+this one meant a published application route and an Access application —
+nothing about the tunnel itself changed, and cloudflared was never restarted.
 
 ---
 
-## 1. Know which way cloudflared reaches the container
+## 1. The shape, and why the compose file looks like it does
 
-Everything else depends on this, and it is the single most common reason the
-hostname returns 502. Check how cloudflared runs on the box:
-
-```sh
-docker ps --filter name=cloudflared     # a container?
-systemctl status cloudflared            # or a host service?
-```
-
-**A — cloudflared is a container.** It reaches clipbridge by container name over
-a shared Docker network. The origin URL is `http://clipbridge:8080` (the port
-*inside* the container, not the published one).
-
-Both containers must be on the same network. `docker-compose.yml` already joins
-`tunnel` as an external network, so confirm that is the network cloudflared is
-on, and that the name matches exactly:
+cloudflared runs as a host service, not a container:
 
 ```sh
-docker network ls
-docker inspect cloudflared --format '{{json .NetworkSettings.Networks}}'
+systemctl status cloudflared        # active (running), --token …
 ```
 
-Compose prefixes networks it creates with the project name, so the real name may
-be something like `stack_tunnel`. If so, use that name in `docker-compose.yml`.
-If the network does not exist yet: `docker network create tunnel`.
+Because it is on the host, it reaches clipbridge through the published port,
+`127.0.0.1:8090`. Two consequences, both already baked into
+`docker-compose.yml`:
 
-With this topology the published port is optional — dropping `ports:` entirely
-means nothing is on the host at all. Keeping it is handy for `curl` from the box
-itself, and harmless, since it publishes to loopback only.
+- **`ports:` is load-bearing.** It is the only path in, not a convenience for
+  local `curl`. Dropping it takes the service offline.
+- **There is no `networks:` stanza.** An external `tunnel` network only matters
+  when a containerised cloudflared has to resolve this by service name. Naming
+  one that does not exist makes `docker compose up` fail before the container
+  starts.
 
-**B — cloudflared is a host service.** It reaches clipbridge through the
-published port. The origin URL is `http://127.0.0.1:8090`. Keep the `ports:`
-line, and the `networks:` stanza is unnecessary — delete both it and the
-top-level `networks:` block.
+Loopback binding is deliberate: `127.0.0.1:8090:8080` means the LAN cannot reach
+it at all, and the tunnel is the sole external route.
 
 ---
 
-## 2. Set the environment for internet access
+## 2. Set the environment
 
 In `.env` on the server:
 
@@ -61,10 +53,9 @@ Both matter:
   match on scheme, host and port. `http://` instead of `https://`, or a stray
   trailing slash inside the value, and the page will load while the socket is
   refused with a 403 — the app looks alive but never syncs. It is
-  comma-separated, so you can keep a local entry alongside the public one:
+  comma-separated, so a local entry can sit alongside the public one:
   `https://clip.aidenpaleczny.com,http://127.0.0.1:8090`.
-- `COOKIE_SECURE=true` is correct over the tunnel (everything is HTTPS at the
-  edge). Leave it `false` only for plain-HTTP testing.
+- `COOKIE_SECURE=true` is correct here — everything is HTTPS at the edge.
 
 Values must be bare — no surrounding quotes, no trailing `#` comment on the same
 line. An inline comment becomes part of the value, and `COOKIE_SECURE=true  # …`
@@ -76,55 +67,11 @@ each. Changing `SESSION_SECRET` signs every existing device out.
 
 ---
 
-## 3. Add the public hostname
-
-### If the tunnel is managed from the dashboard
-
-Zero Trust → **Networks → Tunnels** → your tunnel → **Configure** → **Public
-Hostname** → *Add a public hostname*:
-
-| Field | Value |
-|---|---|
-| Subdomain | `clip` |
-| Domain | `aidenpaleczny.com` |
-| Path | *(blank)* |
-| Service type | `HTTP` |
-| URL | `clipbridge:8080` (topology A) or `127.0.0.1:8090` (topology B) |
-
-The proxied DNS record is created for you. Nothing under *Additional application
-settings* needs changing — leave `noTLSVerify` off, since the origin is plain
-HTTP inside the trusted network, and TLS verification does not apply.
-
-### If the tunnel is managed by a local `config.yml`
-
-Add an ingress rule **above** the catch-all:
-
-```yaml
-ingress:
-  - hostname: clip.aidenpaleczny.com
-    service: http://clipbridge:8080     # or http://127.0.0.1:8090
-  # … your existing rules …
-  - service: http_status:404            # must stay last
-```
-
-Then create the DNS record and restart:
-
-```sh
-cloudflared tunnel route dns <TUNNEL_NAME> clip.aidenpaleczny.com
-sudo systemctl restart cloudflared      # or: docker restart cloudflared
-```
-
-WebSockets need no special configuration — cloudflared proxies them natively,
-and they are enabled by default on the Cloudflare side. The browser client sends
-an application-level ping every 30 s, which keeps an idle tunnel connection from
-being reaped.
-
----
-
-## 4. Start it
+## 3. Start it, and check the origin before touching Cloudflare
 
 ```sh
 docker compose up -d --build
+curl -s 127.0.0.1:8090/health        # {"status":"ok"}
 docker compose logs -f clipbridge
 ```
 
@@ -134,65 +81,107 @@ A healthy start logs one line:
 level=INFO msg="clipbridge listening" addr=:8080 origins=[https://clip.aidenpaleczny.com] …
 ```
 
+Get that `curl` passing first. If the origin is down, everything downstream
+reports a 502 that looks like a tunnel misconfiguration and is not one.
+
 `.env` is read at container creation, so after editing it use
 `docker compose up -d --force-recreate clipbridge` — a plain `restart` keeps the
 old values and is a genuinely confusing way to lose an afternoon.
 
 ---
 
-## 5. Put Cloudflare Access in front (recommended)
+## 4. Add the published application route
 
-The app's own password is not the only thing that should stand between the
-internet and a buffer that will hold passwords and 2FA codes in normal use. If
-Access already fronts the other services, adding it here costs nothing.
+The tunnel is token-run and therefore dashboard-managed; there is no local
+`config.yml` to edit. Zero Trust → **Networks → Tunnels** → the tunnel →
+**Configure** → **Published application routes** → *Add a route*:
 
-Zero Trust → **Access → Applications** → *Add an application* → **Self-hosted**:
+| Field | Value |
+|---|---|
+| Hostname | `clip` |
+| Domain | `aidenpaleczny.com` |
+| Path | *(empty — the field is a regex, and empty matches everything)* |
+| Type | `HTTP` |
+| URL | `127.0.0.1:8090` |
+
+The scheme comes from the Type dropdown, so the URL field takes the bare
+`127.0.0.1:8090` — not `http://127.0.0.1:8090`.
+
+Use the IPv4 literal, not `localhost`. Docker published the port on IPv4
+loopback only; `localhost` resolves to `::1` first on Debian, and cloudflared
+would get connection-refused on the IPv6 attempt — a 502 that looks exactly like
+a wrong port.
+
+The proxied DNS record is created automatically. Leave `noTLSVerify` off under
+*Additional application settings*: the origin hop is plain HTTP inside the box,
+so TLS verification never applies. Nothing needs restarting.
+
+WebSockets need no configuration — cloudflared proxies them natively, and they
+are on by default at the edge. The browser client sends an application-level
+ping every 30 s, which keeps an idle tunnel connection from being reaped.
+
+---
+
+## 5. Cloudflare Access
+
+Zero Trust → **Access → Applications** → **Self-hosted**:
 
 - Application domain: `clip.aidenpaleczny.com`
-- Policy: `Allow`, with an *Emails* rule listing your own address (or whatever
-  the other services use).
+- Policy: `Allow`, with an *Emails* rule listing one address.
 
-**The catch, and it matters here:** Access intercepts *every* request, including
-`curl`. Scripts will get an HTML login page instead of JSON, which breaks the
-`/api/text` workflow that is half the point of the service. Two ways out:
+This is what stands between the internet and a buffer that holds passwords and
+2FA codes in normal use. The app's own password is the second layer, not the
+only one.
 
-1. **Service token (preferred).** Access → **Service Auth → Service Tokens** →
-   create one. Add a second policy on the application with action **Service
-   Auth**, including that token. Then send both sets of credentials:
+### What this does to the `curl` workflow
 
-   ```sh
-   curl --data-binary @- \
-     -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
-     -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
-     -H "X-API-Key: $API_AUTH_TOKEN" \
-     https://clip.aidenpaleczny.com/api/text
-   ```
+Access intercepts **every** request to the hostname, including scripted ones. An
+email policy can only be satisfied by completing a login in a browser, so a
+`curl` with no Access credentials gets an HTML login page — or a 302 to
+`…cloudflareaccess.com` — instead of JSON. The `X-API-Key` header never gets a
+chance to matter, because the request does not reach the container.
 
-2. **Bypass `/api/`** with a policy on a path-scoped application. Simpler, but it
-   hands the whole API surface back to the app's own `X-API-Key` alone — which
-   is the situation Access was added to improve on.
+Two things therefore work today, and one does not:
+
+- **From the box or over SSH**, `http://127.0.0.1:8090` bypasses Cloudflare
+  entirely. `X-API-Key` alone, exactly as documented in the README.
+- **From a browser anywhere**, the Access login is completed once and the
+  `CF_Authorization` cookie rides along afterwards.
+- **Scripting `https://clip.aidenpaleczny.com` from off the network** does not,
+  and cannot with an email-only policy.
+
+If that last case is wanted: Access → **Service Auth → Service Tokens** → create
+one, then add a second policy on the application with action **Service Auth**
+including that token. Both credentials then travel together:
+
+```sh
+curl --data-binary @- \
+  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  -H "X-API-Key: $API_AUTH_TOKEN" \
+  https://clip.aidenpaleczny.com/api/text
+```
 
 If anything external monitors `/health`, give that path its own Bypass policy;
-otherwise Access will answer the probe with a login page.
+otherwise Access answers the probe with a login page.
 
 ---
 
 ## 6. Verify
 
-```sh
-# from anywhere
-curl -s https://clip.aidenpaleczny.com/health          # {"status":"ok"}
+Confirm Access is actually in front, from a machine with no session:
 
-# with Access service token, if configured
-curl -s -H "X-API-Key: $API_AUTH_TOKEN" \
-     -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
-     -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
-     https://clip.aidenpaleczny.com/api/state
+```sh
+curl -sI https://clip.aidenpaleczny.com/health | head -1
 ```
+
+A `302` to `cloudflareaccess.com` is the correct answer — it proves the policy
+is attached. A `200` with the app's JSON means the application is not covering
+this hostname, and the service is public with only its own password on it.
 
 Then in a browser at `https://clip.aidenpaleczny.com`:
 
-1. Log in with the password behind `APP_PASSWORD_SHA256`.
+1. Complete the Access login, then log in with the app password.
 2. **Watch the connection dot go green and read `connected`.** That is the real
    test — it means the WebSocket completed through the tunnel and the origin
    check passed. Everything else can work while this is broken.
@@ -207,11 +196,13 @@ Then in a browser at `https://clip.aidenpaleczny.com`:
 
 | Symptom | Cause |
 |---|---|
-| `502 Bad Gateway` | cloudflared cannot reach the origin. Wrong service URL, or the two containers are not on the same network. Check `docker inspect` for both. |
+| `502 Bad Gateway` | cloudflared cannot reach `127.0.0.1:8090`. Check `curl -s 127.0.0.1:8090/health` on the box first — usually the container is down, the route says `localhost` and resolved to `::1`, or `ports:` was removed. |
 | Page loads, dot stuck on `offline`/`connecting` | `ALLOWED_ORIGINS` does not exactly match `https://clip.aidenpaleczny.com`. Container logs show the rejected upgrade. |
 | Login succeeds, then bounces back to the login screen | `COOKIE_SECURE=true` while reaching it over plain HTTP, or `SESSION_SECRET` changed since the cookie was issued. |
-| `curl` returns an HTML login page | Cloudflare Access is intercepting. Use a service token (§5). |
+| `curl` returns an HTML login page or a 302 | Access is intercepting, as designed. Use `127.0.0.1:8090` on the box, or a service token (§5). |
+| `curl -sI` returns `200` from off-network with no login | Access is *not* intercepting. Check the application domain matches the hostname exactly. |
 | Container exits at boot with `… is required` / `must be a boolean` | `.env` problem — placeholder value, inline `#` comment, or surrounding quotes. |
+| `docker compose up` fails on a missing network | Something re-added a `networks:` stanza. There is no external network in this setup (§1). |
 | Upload fails with a Cloudflare-branded error, no app log line | The edge caps request bodies at 100 MB on Free and Pro plans. The 64 MiB `MAX_FILE_BYTES` default sits under it; raising it past ~100 MB moves the rejection to the edge, where the app's own 413 message never appears. |
 | Everything is empty after a deploy or reboot | Working as designed. No volumes, nothing on disk; a restart wipes text and files. |
 
@@ -223,14 +214,15 @@ Then in a browser at `https://clip.aidenpaleczny.com`:
   aspirational. Leave it on.
 - Files are gone `FILE_TTL_SECONDS` after upload (default 5 minutes) and the
   text buffer dies with the container. This is a transfer buffer, not storage.
+- The box also runs other containers on 8000, 8080 and 5432. 8090 is this one.
 
-## Testing locally instead
+## Running it on a laptop instead
 
-`docker compose up` fails on a machine without the `tunnel` network. For a local
-run, comment out both the `networks: [tunnel]` line and the top-level
-`networks:` block, then set `ALLOWED_ORIGINS=http://127.0.0.1:8090` and
-`COOKIE_SECURE=false`, and open <http://127.0.0.1:8090>.
+The compose file declares no external network, so it comes up anywhere. Only the
+environment differs: `ALLOWED_ORIGINS=http://127.0.0.1:8090` and
+`COOKIE_SECURE=false`, then open <http://127.0.0.1:8090>.
 
-Keeping those differences in a `docker-compose.override.yml` instead means the
-committed compose file stays deployable — Compose merges the override
-automatically, and it is ignored on the server if you do not copy it there.
+Keeping those two values in an uncommitted `docker-compose.override.yml` rather
+than editing `.env` back and forth means the deployable settings stay put —
+Compose merges the override automatically, and it is ignored on the server if
+you do not copy it there.

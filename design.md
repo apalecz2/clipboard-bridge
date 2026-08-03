@@ -177,10 +177,11 @@ services:
     mem_limit: 512m
     read_only: true
     restart: unless-stopped
-    networks: [tunnel]
 ```
 
 No volumes, which is the design rather than an omission. Published on loopback only, with the Cloudflare tunnel providing the sole external route, so nothing is reachable from the LAN broadcast domain by accident. `read_only: true` guarantees the no-disk claim.
+
+No Docker network either: cloudflared runs as a host service on the box, so it reaches this through the published port rather than by container name. That makes `ports:` the only path in.
 
 The tunnel needs `noTLSVerify` off and nothing special otherwise; cloudflared proxies WebSockets natively. Watch the idle timeout on the tunnel, which is why the client sends a ping every 30 s.
 

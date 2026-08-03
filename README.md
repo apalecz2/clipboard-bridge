@@ -26,16 +26,32 @@ cp .env.example .env
 python -c "import hashlib;print(hashlib.sha256(b'YOUR_PASSWORD').hexdigest())"  # APP_PASSWORD_SHA256
 openssl rand -hex 32                                                            # SESSION_SECRET
 openssl rand -hex 32                                                            # API_AUTH_TOKEN
-# set ALLOWED_ORIGINS to the URL you will actually open, scheme and port included
 
 docker compose up -d --build
+curl -s 127.0.0.1:8090/health        # {"status":"ok"}
 ```
 
-To reach it from outside the house, see [DEPLOY.md](DEPLOY.md) — adding the
-hostname to an existing Cloudflare tunnel, and the Access caveat that otherwise
-breaks the `curl` workflow.
+## How it runs
 
-Locally, without Docker:
+One container on the home server, published on loopback at `127.0.0.1:8090`.
+cloudflared runs on the host under systemd against an already-configured tunnel,
+so it reaches the container through that published port — which makes `ports:`
+the only path in rather than a convenience, and means the compose file declares
+no Docker network at all.
+
+`clip.aidenpaleczny.com` is a published application route on that tunnel, added
+in the dashboard, with Cloudflare Access in front of it allowing one email.
+Nothing about the tunnel itself changed to add this service.
+
+```
+browser / phone → Cloudflare edge → Access policy → tunnel
+                → cloudflared (systemd, on the box) → 127.0.0.1:8090 → container
+```
+
+[DEPLOY.md](DEPLOY.md) is the whole procedure, including the Access behaviour
+that decides whether the `curl` workflow below works from outside the house.
+
+### On a laptop, without Docker
 
 ```sh
 cd clipbridge
@@ -56,13 +72,21 @@ Half the reason this exists rather than a phone app:
 
 ```sh
 KEY=$API_AUTH_TOKEN
-HOST=https://clip.example.com
+HOST=http://127.0.0.1:8090          # on the box; see below for off-network
 
 cat notes.txt | curl --data-binary @- -H "X-API-Key: $KEY" $HOST/api/text   # paste
 curl -s -H "X-API-Key: $KEY" $HOST/api/text                                 # read
 curl -F "file=@shot.png" -H "X-API-Key: $KEY" $HOST/api/upload              # share a file
 curl -s -H "X-API-Key: $KEY" $HOST/api/state | jq                           # everything
 ```
+
+On the server itself this talks to the published port directly and never touches
+Cloudflare, so `X-API-Key` is the only credential involved. Pointed at
+`https://clip.aidenpaleczny.com` from anywhere else it goes through Access
+first, which answers unauthenticated requests with an HTML login page rather
+than JSON — an email-based Allow policy has no way to challenge a script.
+Scripting against the public hostname needs an Access service token; see §5 of
+[DEPLOY.md](DEPLOY.md).
 
 ## HTTP API
 
@@ -166,10 +190,11 @@ Two things specific to the WebSocket:
    socket and the cookie rides along, so the handshake checks `Origin` against
    `ALLOWED_ORIGINS` and rejects anything else.
 
-This service holds passwords, tokens and 2FA codes in the normal course of use.
-If Cloudflare Access is already fronting the other services, put it in front of
-this one too — then an auth bug here is not the only thing between the internet
-and the buffer.
+This service holds passwords, tokens and 2FA codes in the normal course of use,
+which is why Cloudflare Access sits in front of the public hostname with a
+single-email Allow policy. An auth bug in this code is then not the only thing
+between the internet and the buffer. The app password still matters: Access does
+not cover `127.0.0.1:8090`, which anything on the box can reach.
 
 ## Tests
 
