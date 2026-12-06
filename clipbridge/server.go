@@ -74,7 +74,7 @@ func (s *Server) withOrigin(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		writeJSONError(w, http.StatusForbidden, "origin not allowed")
+		s.rejectOrigin(w, r)
 	}
 }
 
@@ -87,8 +87,18 @@ func (s *Server) withOriginLenient(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		writeJSONError(w, http.StatusForbidden, "origin not allowed")
+		s.rejectOrigin(w, r)
 	}
+}
+
+// rejectOrigin logs the exact Origin the browser sent, because the fix for a
+// mismatch is almost always to copy that value into ALLOWED_ORIGINS.
+func (s *Server) rejectOrigin(w http.ResponseWriter, r *http.Request) {
+	slog.Warn("origin not allowed",
+		"origin", r.Header.Get("Origin"),
+		"path", r.URL.Path,
+		"allowed", s.cfg.AllowedOrigins)
+	writeJSONError(w, http.StatusForbidden, "origin not allowed")
 }
 
 func (s *Server) originOK(r *http.Request) bool {
@@ -108,7 +118,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// WebSockets are not subject to CORS: without this check any page in any
 	// tab could open a socket here and the session cookie would ride along.
 	if !s.originOK(r) {
-		writeJSONError(w, http.StatusForbidden, "origin not allowed")
+		s.rejectOrigin(w, r)
 		return
 	}
 

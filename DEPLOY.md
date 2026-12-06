@@ -1,65 +1,78 @@
 # Deploying clipbridge
 
-How `clip.aidenpaleczny.com` is served: one container on the home server,
-published on loopback, reached by the cloudflared that already runs on the box.
+How clipbridge is served: one container on the home server, published on
+loopback, put on the tailnet over HTTPS by `tailscale serve` on the host.
 
 ```
-browser / phone → Cloudflare edge → Access policy → tunnel
-                → cloudflared (systemd, on the box) → 127.0.0.1:8090 → container
+browser / phone (on the tailnet) → WireGuard → tailscaled (on the box)
+                → tailscale serve, TLS terminated → 127.0.0.1:8090 → container
 ```
 
-The tunnel and the domain were already working for the other services. Adding
-this one meant a published application route and an Access application —
-nothing about the tunnel itself changed, and cloudflared was never restarted.
+The URL is the server's MagicDNS name, `https://MACHINE.TAILNET.ts.net` below.
+Substitute your own; `tailscale serve status` prints it.
 
 ---
 
 ## 1. The shape, and why the compose file looks like it does
 
-cloudflared runs as a host service, not a container:
-
-```sh
-systemctl status cloudflared        # active (running), --token …
-```
-
-Because it is on the host, it reaches clipbridge through the published port,
-`127.0.0.1:8090`. Two consequences, both already baked into
+tailscaled runs on the host, not in a container, so it reaches clipbridge
+through the published port, `127.0.0.1:8090`. Already baked into
 `docker-compose.yml`:
 
-- **`ports:` is load-bearing.** It is the only path in, not a convenience for
-  local `curl`. Dropping it takes the service offline.
-- **There is no `networks:` stanza.** An external `tunnel` network only matters
-  when a containerised cloudflared has to resolve this by service name. Naming
-  one that does not exist makes `docker compose up` fail before the container
-  starts.
+- **`ports:` is load-bearing.** It is the only path in. Dropping it takes the
+  service offline.
+- **Loopback only.** `127.0.0.1:8090:8080` means neither the LAN nor the tailnet
+  can reach the container directly on 8090. The one way in is through
+  `tailscale serve`, which is HTTPS and only answers devices on your tailnet.
+- **No `networks:` stanza.** Nothing needs to resolve this by container name.
 
-Loopback binding is deliberate: `127.0.0.1:8090:8080` means the LAN cannot reach
-it at all, and the tunnel is the sole external route.
+Why `tailscale serve` rather than opening `http://100.x.y.z:8090`:
+
+- **The session cookie is `Secure`.** Over plain HTTP the browser drops it and
+  login bounces straight back to the login screen. `COOKIE_SECURE=false` works
+  around that, but then the cookie travels unencrypted.
+- **The clipboard API needs a secure context.** The "copy" buttons use
+  `navigator.clipboard`, which browsers only expose over HTTPS (or on
+  localhost).
+- **One stable origin.** `ALLOWED_ORIGINS` is an exact match. A single MagicDNS
+  hostname is simpler to keep right than a list of IPs and ports.
 
 ---
 
-## 2. Set the environment
+## 2. Enable MagicDNS and HTTPS on the tailnet
+
+One-time, in the Tailscale admin console → **DNS**:
+
+- **MagicDNS**: enabled.
+- **HTTPS Certificates**: enabled.
+
+The certificate then comes from Let's Encrypt automatically on first use. Note
+that the machine name ends up in the public Certificate Transparency logs.
+Rename the machine first if that name matters to you.
+
+---
+
+## 3. Set the environment
 
 In `.env` on the server:
 
 ```
-ALLOWED_ORIGINS=https://clip.aidenpaleczny.com
+ALLOWED_ORIGINS=https://MACHINE.TAILNET.ts.net
 COOKIE_SECURE=true
 ```
 
-Both matter:
+- `ALLOWED_ORIGINS` is checked on **login**, on the WebSocket handshake and on
+  every upload and text POST. It is an exact match on scheme, host and port.
+  If it still says the old Cloudflare hostname, the page loads but the password
+  is rejected with `origin not allowed`. It is comma-separated, so other entries
+  can sit alongside: `https://MACHINE.TAILNET.ts.net,http://127.0.0.1:8090`.
+  A rejection now logs the exact `Origin` the browser sent, so
+  `docker compose logs clipbridge | grep origin` shows the value to paste in.
+- `COOKIE_SECURE=true` is correct here because the browser only ever sees HTTPS.
 
-- `ALLOWED_ORIGINS` is checked on the WebSocket handshake, and it is an exact
-  match on scheme, host and port. `http://` instead of `https://`, or a stray
-  trailing slash inside the value, and the page will load while the socket is
-  refused with a 403 — the app looks alive but never syncs. It is
-  comma-separated, so a local entry can sit alongside the public one:
-  `https://clip.aidenpaleczny.com,http://127.0.0.1:8090`.
-- `COOKIE_SECURE=true` is correct here — everything is HTTPS at the edge.
-
-Values must be bare — no surrounding quotes, no trailing `#` comment on the same
-line. An inline comment becomes part of the value, and `COOKIE_SECURE=true  # …`
-fails at startup with `must be a boolean`.
+Values must be bare: no surrounding quotes, and no trailing `#` comment on the
+same line. An inline comment becomes part of the value, and
+`COOKIE_SECURE=true  # …` fails at startup with `must be a boolean`.
 
 Confirm the three secrets are real, not the placeholders: `APP_PASSWORD_SHA256`
 must be 64 hex characters, and `SESSION_SECRET` and `API_AUTH_TOKEN` at least 16
@@ -67,10 +80,10 @@ each. Changing `SESSION_SECRET` signs every existing device out.
 
 ---
 
-## 3. Start it, and check the origin before touching Cloudflare
+## 4. Start it, and check the origin before touching Tailscale
 
 ```sh
-docker compose up -d --build
+docker compose up -d --build --force-recreate
 curl -s 127.0.0.1:8090/health        # {"status":"ok"}
 docker compose logs -f clipbridge
 ```
@@ -78,116 +91,99 @@ docker compose logs -f clipbridge
 A healthy start logs one line:
 
 ```
-level=INFO msg="clipbridge listening" addr=:8080 origins=[https://clip.aidenpaleczny.com] …
+level=INFO msg="clipbridge listening" addr=:8080 origins=[https://MACHINE.TAILNET.ts.net] …
 ```
 
-Get that `curl` passing first. If the origin is down, everything downstream
-reports a 502 that looks like a tunnel misconfiguration and is not one.
-
-`.env` is read at container creation, so after editing it use
-`docker compose up -d --force-recreate clipbridge` — a plain `restart` keeps the
-old values and is a genuinely confusing way to lose an afternoon.
-
----
-
-## 4. Add the published application route
-
-The tunnel is token-run and therefore dashboard-managed; there is no local
-`config.yml` to edit. Zero Trust → **Networks → Tunnels** → the tunnel →
-**Configure** → **Published application routes** → *Add a route*:
-
-| Field | Value |
-|---|---|
-| Hostname | `clip` |
-| Domain | `aidenpaleczny.com` |
-| Path | *(empty — the field is a regex, and empty matches everything)* |
-| Type | `HTTP` |
-| URL | `127.0.0.1:8090` |
-
-The scheme comes from the Type dropdown, so the URL field takes the bare
-`127.0.0.1:8090` — not `http://127.0.0.1:8090`.
-
-Use the IPv4 literal, not `localhost`. Docker published the port on IPv4
-loopback only; `localhost` resolves to `::1` first on Debian, and cloudflared
-would get connection-refused on the IPv6 attempt — a 502 that looks exactly like
-a wrong port.
-
-The proxied DNS record is created automatically. Leave `noTLSVerify` off under
-*Additional application settings*: the origin hop is plain HTTP inside the box,
-so TLS verification never applies. Nothing needs restarting.
-
-WebSockets need no configuration — cloudflared proxies them natively, and they
-are on by default at the edge. The browser client sends an application-level
-ping every 30 s, which keeps an idle tunnel connection from being reaped.
+Make sure `origins=[…]` shows the tailnet hostname. `.env` is read when the
+container is created, so after editing it use
+`docker compose up -d --force-recreate clipbridge`. A plain `restart` keeps the
+old values. That is the most likely reason a corrected `.env` still says
+`origin not allowed`.
 
 ---
 
-## 5. Cloudflare Access
+## 5. Put it on the tailnet
 
-Zero Trust → **Access → Applications** → **Self-hosted**:
+On the server:
 
-- Application domain: `clip.aidenpaleczny.com`
-- Policy: `Allow`, with an *Emails* rule listing one address.
+```sh
+sudo tailscale serve --bg 8090
+tailscale serve status
+```
 
-This is what stands between the internet and a buffer that holds passwords and
-2FA codes in normal use. The app's own password is the second layer, not the
+`status` should show `https://MACHINE.TAILNET.ts.net` (tailnet only) proxying
+to `http://127.0.0.1:8090`. `--bg` makes the configuration persistent, so it
+survives reboots and tailscaled restarts. To remove it:
+`sudo tailscale serve --https=443 off`.
+
+If 443 on this machine is already used by another service's `serve` config,
+give clipbridge its own port instead (`sudo tailscale serve --bg --https=8443 8090`).
+The origin then includes the port: `ALLOWED_ORIGINS=https://MACHINE.TAILNET.ts.net:8443`.
+
+This is `serve`, not `funnel`. Do not run `tailscale funnel` against this port.
+That would put a buffer of passwords and 2FA codes on the public internet with
+only the app password in front of it.
+
+WebSockets pass through `serve` with no extra configuration. The browser client
+sends an application-level ping every 30 s, which keeps idle connections from
+being dropped by NATs along the way.
+
+---
+
+## 6. Access control
+
+The tailnet is the outer layer: only devices signed in to your tailnet can
+resolve or reach the hostname. The app password is the second layer, not the
 only one.
 
-### What this does to the `curl` workflow
+If you share devices on your tailnet with other people, or use tags, restrict
+who can reach this machine on 443 in the tailnet policy file (Access controls).
+For example, let only your own user reach it:
 
-Access intercepts **every** request to the hostname, including scripted ones. An
-email policy can only be satisfied by completing a login in a browser, so a
-`curl` with no Access credentials gets an HTML login page — or a 302 to
-`…cloudflareaccess.com` — instead of JSON. The `X-API-Key` header never gets a
-chance to matter, because the request does not reach the container.
-
-Two things therefore work today, and one does not:
-
-- **From the box or over SSH**, `http://127.0.0.1:8090` bypasses Cloudflare
-  entirely. `X-API-Key` alone, exactly as documented in the README.
-- **From a browser anywhere**, the Access login is completed once and the
-  `CF_Authorization` cookie rides along afterwards.
-- **Scripting `https://clip.aidenpaleczny.com` from off the network** does not,
-  and cannot with an email-only policy.
-
-If that last case is wanted: Access → **Service Auth → Service Tokens** → create
-one, then add a second policy on the application with action **Service Auth**
-including that token. Both credentials then travel together:
-
-```sh
-curl --data-binary @- \
-  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
-  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
-  -H "X-API-Key: $API_AUTH_TOKEN" \
-  https://clip.aidenpaleczny.com/api/text
+```jsonc
+{
+  "grants": [
+    { "src": ["you@example.com"], "dst": ["tag:homeserver"], "ip": ["443"] }
+  ]
+}
 ```
 
-If anything external monitors `/health`, give that path its own Bypass policy;
-otherwise Access answers the probe with a login page.
+Adjust to match how your existing policy is written.
+
+### Scripting
+
+`X-API-Key` is the only credential a script needs. There is no login page in
+the way, which Cloudflare Access used to add:
+
+```sh
+HOST=https://MACHINE.TAILNET.ts.net      # from any device on the tailnet
+HOST=http://127.0.0.1:8090               # on the box itself
+
+cat notes.txt | curl --data-binary @- -H "X-API-Key: $API_AUTH_TOKEN" $HOST/api/text
+```
 
 ---
 
-## 6. Verify
+## 7. Verify
 
-Confirm Access is actually in front, from a machine with no session:
+From a device on the tailnet:
 
 ```sh
-curl -sI https://clip.aidenpaleczny.com/health | head -1
+curl -s https://MACHINE.TAILNET.ts.net/health        # {"status":"ok"}
 ```
 
-A `302` to `cloudflareaccess.com` is the correct answer — it proves the policy
-is attached. A `200` with the app's JSON means the application is not covering
-this hostname, and the service is public with only its own password on it.
+From a device **not** on the tailnet (a phone with Tailscale switched off), the
+same request should fail to resolve or connect. If it succeeds, something is
+exposing the service publicly. Check `tailscale funnel status`.
 
-Then in a browser at `https://clip.aidenpaleczny.com`:
+Then in a browser at `https://MACHINE.TAILNET.ts.net`:
 
-1. Complete the Access login, then log in with the app password.
-2. **Watch the connection dot go green and read `connected`.** That is the real
-   test — it means the WebSocket completed through the tunnel and the origin
-   check passed. Everything else can work while this is broken.
-3. Type something, open the same URL on a phone, confirm it appears without a
-   refresh.
-4. Ctrl+V a screenshot; confirm it uploads and counts down.
+1. Log in with the app password.
+2. **Watch the connection dot go green and read `connected`.** That means the
+   WebSocket completed and the origin check passed.
+3. Type something, open the same URL on a phone, and confirm it appears without
+   a refresh.
+4. Paste a screenshot with Ctrl+V. Confirm it uploads and counts down.
 5. Use the QR button to join a new device without typing the hostname.
 
 ---
@@ -196,15 +192,15 @@ Then in a browser at `https://clip.aidenpaleczny.com`:
 
 | Symptom | Cause |
 |---|---|
-| `502 Bad Gateway` | cloudflared cannot reach `127.0.0.1:8090`. Check `curl -s 127.0.0.1:8090/health` on the box first — usually the container is down, the route says `localhost` and resolved to `::1`, or `ports:` was removed. |
-| Page loads, dot stuck on `offline`/`connecting` | `ALLOWED_ORIGINS` does not exactly match `https://clip.aidenpaleczny.com`. Container logs show the rejected upgrade. |
-| Login succeeds, then bounces back to the login screen | `COOKIE_SECURE=true` while reaching it over plain HTTP, or `SESSION_SECRET` changed since the cookie was issued. |
-| `curl` returns an HTML login page or a 302 | Access is intercepting, as designed. Use `127.0.0.1:8090` on the box, or a service token (§5). |
-| `curl -sI` returns `200` from off-network with no login | Access is *not* intercepting. Check the application domain matches the hostname exactly. |
-| Container exits at boot with `… is required` / `must be a boolean` | `.env` problem — placeholder value, inline `#` comment, or surrounding quotes. |
-| `docker compose up` fails on a missing network | Something re-added a `networks:` stanza. There is no external network in this setup (§1). |
-| Upload fails with a Cloudflare-branded error, no app log line | The edge caps request bodies at 100 MB on Free and Pro plans. The 64 MiB `MAX_FILE_BYTES` default sits under it; raising it past ~100 MB moves the rejection to the edge, where the app's own 413 message never appears. |
-| Everything is empty after a deploy or reboot | Working as designed. No volumes, nothing on disk; a restart wipes text and files. |
+| Page loads, password rejected with `origin not allowed` | `ALLOWED_ORIGINS` does not exactly match the address bar, or the container was not recreated after editing `.env`. The log line `origin not allowed origin=…` shows the value the browser sent. |
+| Page loads, dot stuck on `offline`/`connecting` | Same cause, on the WebSocket upgrade. |
+| Login succeeds, then bounces back to the login screen | Reaching it over plain HTTP (e.g. `http://100.x.y.z:8090`) while `COOKIE_SECURE=true`. Use the `https://…ts.net` URL instead. Or `SESSION_SECRET` changed since the cookie was issued. |
+| Copy buttons do nothing | Not a secure context: you are on `http://`. Use the HTTPS URL. |
+| `502` / connection refused from `serve` | The container is down. Run `curl -s 127.0.0.1:8090/health` on the box first. Also check `ports:` is still there. |
+| Certificate error on first visit | HTTPS Certificates is not enabled in the admin console (§2), or the first certificate is still being issued. Wait a few seconds and retry. |
+| Hostname does not resolve | MagicDNS is off, or this device is not connected to Tailscale. |
+| Container exits at boot with `… is required` / `must be a boolean` | `.env` problem: a placeholder value, an inline `#` comment, or surrounding quotes. |
+| Everything is empty after a deploy or reboot | Working as designed. There are no volumes and nothing on disk, so a restart wipes text and files. |
 
 ## Limits worth keeping in mind
 
@@ -212,17 +208,18 @@ Then in a browser at `https://clip.aidenpaleczny.com`:
   Go runtime and one in-flight upload. Raise both together, or neither.
 - `read_only: true` is what makes the no-disk claim enforceable rather than
   aspirational. Leave it on.
-- Files are gone `FILE_TTL_SECONDS` after upload (default 5 minutes) and the
+- Files are gone `FILE_TTL_SECONDS` after upload (default 5 minutes), and the
   text buffer dies with the container. This is a transfer buffer, not storage.
+- There is no edge body-size cap any more, so `MAX_FILE_BYTES` is the only
+  limit on an upload.
 - The box also runs other containers on 8000, 8080 and 5432. 8090 is this one.
 
 ## Running it on a laptop instead
 
-The compose file declares no external network, so it comes up anywhere. Only the
-environment differs: `ALLOWED_ORIGINS=http://127.0.0.1:8090` and
+Only the environment differs: `ALLOWED_ORIGINS=http://127.0.0.1:8090` and
 `COOKIE_SECURE=false`, then open <http://127.0.0.1:8090>.
 
-Keeping those two values in an uncommitted `docker-compose.override.yml` rather
-than editing `.env` back and forth means the deployable settings stay put —
-Compose merges the override automatically, and it is ignored on the server if
-you do not copy it there.
+Keep those two values in an uncommitted `docker-compose.override.yml` rather
+than editing `.env` back and forth. That way the deployable settings stay put.
+Compose merges the override automatically, and it does nothing on the server
+unless you copy it there.

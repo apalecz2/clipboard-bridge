@@ -16,7 +16,7 @@ const (
 	// considered stalled. A blocked reader must never block the hub.
 	sendBuffer = 16
 
-	// pingInterval keeps the Cloudflare tunnel from reaping an idle
+	// pingInterval keeps a proxy or NAT from reaping an idle
 	// connection, and surfaces sockets that died without a FIN.
 	pingInterval = 30 * time.Second
 

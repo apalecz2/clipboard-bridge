@@ -3,16 +3,14 @@ services:
     build: ./clipbridge
     env_file: .env
     ports:
-      # Loopback only, and load-bearing: cloudflared runs as a host service
-      # (systemd), so this published port is the sole path in. The tunnel is
-      # the only external route, so nothing is reachable from the LAN broadcast
-      # domain by accident. The Zero Trust public hostname points at
-      # http://127.0.0.1:8090.
+      # Loopback only, and load-bearing: `tailscale serve` on the host proxies
+      # https://<machine>.<tailnet>.ts.net to this port, so it is the sole path
+      # in. Nothing is reachable from the LAN, or from the tailnet on :8090,
+      # by accident.
       - "127.0.0.1:8090:8080"
     mem_limit: 512m
     read_only: true
     restart: unless-stopped
 
-# No networks stanza on purpose. Joining an external `tunnel` network is for a
-# containerised cloudflared reaching this by service name; with a host-service
-# cloudflared it buys nothing and makes `up` fail if that network is absent.
+# No networks stanza on purpose: tailscaled runs on the host and reaches this
+# through the published port, not by container name.

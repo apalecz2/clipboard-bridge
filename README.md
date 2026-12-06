@@ -34,22 +34,21 @@ curl -s 127.0.0.1:8090/health        # {"status":"ok"}
 ## How it runs
 
 One container on the home server, published on loopback at `127.0.0.1:8090`.
-cloudflared runs on the host under systemd against an already-configured tunnel,
-so it reaches the container through that published port — which makes `ports:`
-the only path in rather than a convenience, and means the compose file declares
-no Docker network at all.
-
-`clip.aidenpaleczny.com` is a published application route on that tunnel, added
-in the dashboard, with Cloudflare Access in front of it allowing one email.
-Nothing about the tunnel itself changed to add this service.
+`tailscale serve` on the host puts that port on the tailnet over HTTPS at the
+machine's MagicDNS name, so `ports:` is the only path in and the compose file
+declares no Docker network at all.
 
 ```
-browser / phone → Cloudflare edge → Access policy → tunnel
-                → cloudflared (systemd, on the box) → 127.0.0.1:8090 → container
+browser / phone (on the tailnet) → tailscaled on the box (tailscale serve, TLS)
+                                 → 127.0.0.1:8090 → container
 ```
 
-[DEPLOY.md](DEPLOY.md) is the whole procedure, including the Access behaviour
-that decides whether the `curl` workflow below works from outside the house.
+```sh
+sudo tailscale serve --bg 8090      # → https://MACHINE.TAILNET.ts.net
+```
+
+`ALLOWED_ORIGINS` must be that exact `https://…ts.net` URL, or login fails with
+`origin not allowed`. [DEPLOY.md](DEPLOY.md) is the whole procedure.
 
 ### On a laptop, without Docker
 
@@ -63,8 +62,8 @@ COOKIE_SECURE=false \
 go run .
 ```
 
-`COOKIE_SECURE=false` is only for plain-HTTP testing; over the tunnel it stays
-`true`.
+`COOKIE_SECURE=false` is only for plain-HTTP testing; behind `tailscale serve`
+it stays `true`.
 
 ## From a terminal
 
@@ -72,7 +71,8 @@ Half the reason this exists rather than a phone app:
 
 ```sh
 KEY=$API_AUTH_TOKEN
-HOST=http://127.0.0.1:8090          # on the box; see below for off-network
+HOST=https://MACHINE.TAILNET.ts.net  # any device on the tailnet
+# HOST=http://127.0.0.1:8090        # or on the box itself
 
 cat notes.txt | curl --data-binary @- -H "X-API-Key: $KEY" $HOST/api/text   # paste
 curl -s -H "X-API-Key: $KEY" $HOST/api/text                                 # read
@@ -80,13 +80,8 @@ curl -F "file=@shot.png" -H "X-API-Key: $KEY" $HOST/api/upload              # sh
 curl -s -H "X-API-Key: $KEY" $HOST/api/state | jq                           # everything
 ```
 
-On the server itself this talks to the published port directly and never touches
-Cloudflare, so `X-API-Key` is the only credential involved. Pointed at
-`https://clip.aidenpaleczny.com` from anywhere else it goes through Access
-first, which answers unauthenticated requests with an HTML login page rather
-than JSON — an email-based Allow policy has no way to challenge a script.
-Scripting against the public hostname needs an Access service token; see §5 of
-[DEPLOY.md](DEPLOY.md).
+Either way `X-API-Key` is the only credential involved: being on the tailnet is
+what gets a request to the box, and the key is what gets it past the app.
 
 ## HTTP API
 
@@ -191,10 +186,14 @@ Two things specific to the WebSocket:
    `ALLOWED_ORIGINS` and rejects anything else.
 
 This service holds passwords, tokens and 2FA codes in the normal course of use,
-which is why Cloudflare Access sits in front of the public hostname with a
-single-email Allow policy. An auth bug in this code is then not the only thing
-between the internet and the buffer. The app password still matters: Access does
-not cover `127.0.0.1:8090`, which anything on the box can reach.
+which is why it is only reachable on the tailnet (`serve`, never `funnel`). An
+auth bug in this code is then not the only thing between the internet and the
+buffer. The app password still matters: anything on the box can reach
+`127.0.0.1:8090`, and anyone you share tailnet devices with can reach the
+hostname unless the tailnet policy says otherwise.
+
+The login rate limiter keys on the rightmost `X-Forwarded-For` entry, which is
+the one `tailscale serve` appends; anything to its left came from the client.
 
 ## Tests
 

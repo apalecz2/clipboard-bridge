@@ -199,16 +199,17 @@ func (l *attemptLimiter) reset(key string) {
 	delete(l.buckets, key)
 }
 
-// clientIP prefers the tunnel's forwarded address, falling back to the socket.
+// clientIP is the address used to key the login rate limiter. Behind
+// `tailscale serve` every request arrives from loopback, so the proxy's
+// X-Forwarded-For is the only way to tell callers apart. Take its rightmost
+// entry: that is the one the proxy appended, and anything to its left was
+// supplied by the client and could be rotated to dodge the limiter.
 func clientIP(r *http.Request) string {
-	if v := r.Header.Get("CF-Connecting-IP"); v != "" {
-		return v
-	}
 	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if first, _, ok := strings.Cut(v, ","); ok {
-			return strings.TrimSpace(first)
+		parts := strings.Split(v, ",")
+		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+			return last
 		}
-		return strings.TrimSpace(v)
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

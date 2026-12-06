@@ -7,7 +7,7 @@ A self-hosted bridge between the devices on my network. Open the same URL in a b
 - Paste on one device, read on another, with no visible delay and no manual refresh.
 - Same for files, including screenshots pasted straight from the clipboard.
 - Zero persistence. A container restart wipes everything, on purpose.
-- Auth and deployment shaped like the existing services on the box (session cookie or `X-API-Key`, Docker Compose, reachable over the Cloudflare tunnel).
+- Auth and deployment shaped like the existing services on the box (session cookie or `X-API-Key`, Docker Compose). Originally reachable over the Cloudflare tunnel; now served on the tailnet with `tailscale serve` (see DEPLOY.md). The Cloudflare notes below are kept as written.
 
 ## Non-goals
 
