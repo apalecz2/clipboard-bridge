@@ -59,7 +59,15 @@ In `.env` on the server:
 ```
 ALLOWED_ORIGINS=https://MACHINE.TAILNET.ts.net
 COOKIE_SECURE=true
+REQUIRE_LOGIN=false        # optional, see below
 ```
+
+- `REQUIRE_LOGIN=false` removes the app's own password page and the API key, so
+  being on the tailnet is the only check. Leave it `true` (the default) if
+  anyone you share tailnet devices with should not see your clipboard, or
+  restrict access in the tailnet policy instead (§6). With it off,
+  `APP_PASSWORD_SHA256`, `SESSION_SECRET` and `API_AUTH_TOKEN` are ignored and
+  can be left empty.
 
 - `ALLOWED_ORIGINS` is checked on **login**, on the WebSocket handshake and on
   every upload and text POST. It is an exact match on scheme, host and port.
@@ -74,7 +82,7 @@ Values must be bare: no surrounding quotes, and no trailing `#` comment on the
 same line. An inline comment becomes part of the value, and
 `COOKIE_SECURE=true  # …` fails at startup with `must be a boolean`.
 
-Confirm the three secrets are real, not the placeholders: `APP_PASSWORD_SHA256`
+With `REQUIRE_LOGIN=true`, confirm the three secrets are real, not the placeholders: `APP_PASSWORD_SHA256`
 must be 64 hex characters, and `SESSION_SECRET` and `API_AUTH_TOKEN` at least 16
 each. Changing `SESSION_SECRET` signs every existing device out.
 
@@ -133,8 +141,9 @@ being dropped by NATs along the way.
 ## 6. Access control
 
 The tailnet is the outer layer: only devices signed in to your tailnet can
-resolve or reach the hostname. The app password is the second layer, not the
-only one.
+resolve or reach the hostname. With `REQUIRE_LOGIN=true` the app password is a
+second layer. With it `false`, the tailnet is the only layer, so the policy
+below decides who can read the clipboard.
 
 If you share devices on your tailnet with other people, or use tags, restrict
 who can reach this machine on 443 in the tailnet policy file (Access controls).
@@ -152,8 +161,9 @@ Adjust to match how your existing policy is written.
 
 ### Scripting
 
-`X-API-Key` is the only credential a script needs. There is no login page in
-the way, which Cloudflare Access used to add:
+With `REQUIRE_LOGIN=false`, scripts need no credentials at all. Drop the
+`X-API-Key` header below. With it `true`, that header is the only credential a
+script needs:
 
 ```sh
 HOST=https://MACHINE.TAILNET.ts.net      # from any device on the tailnet
@@ -178,7 +188,8 @@ exposing the service publicly. Check `tailscale funnel status`.
 
 Then in a browser at `https://MACHINE.TAILNET.ts.net`:
 
-1. Log in with the app password.
+1. Log in with the app password, or with `REQUIRE_LOGIN=false` go straight to
+   the app; there is no "Sign out" button.
 2. **Watch the connection dot go green and read `connected`.** That means the
    WebSocket completed and the origin check passed.
 3. Type something, open the same URL on a phone, and confirm it appears without

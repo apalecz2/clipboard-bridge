@@ -68,7 +68,15 @@ func (s *Server) Handler() http.Handler {
 // withOrigin requires either a valid API key or a configured Origin. Cookies
 // are SameSite=Lax so a cross-site fetch cannot carry one, but the check costs
 // nothing and covers the WebSocket case, where CORS does not apply at all.
+//
+// With login disabled there is no API key to tell a script apart, so a
+// missing Origin is let through, as on the login route: browsers always send
+// Origin on a POST, so this still stops another site's page from writing to
+// the clipboard through a visitor's browser.
 func (s *Server) withOrigin(next http.HandlerFunc) http.HandlerFunc {
+	if !s.cfg.RequireLogin {
+		return s.withOriginLenient(next)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.originOK(r) {
 			next(w, r)

@@ -134,6 +134,7 @@ dropped, which cleans up out-of-order delivery after a reconnect.
 
 | Var | Default | What |
 |---|---|---|
+| `REQUIRE_LOGIN` | `true` | `false` drops the password and API key; the next three are then ignored |
 | `APP_PASSWORD_SHA256` | required | SHA-256 hex of the web login password |
 | `SESSION_SECRET` | required | signs session cookies |
 | `API_AUTH_TOKEN` | required | the `X-API-Key` value |
@@ -170,6 +171,15 @@ RSS stops looking alarming after a large file ages out.
 
 ## Auth
 
+`REQUIRE_LOGIN=false` turns all of this off: no login page, no "Sign out", and
+scripts need no `X-API-Key`. It is meant for a deployment the network already
+restricts, such as this one behind `tailscale serve`, and the server logs a
+warning at startup when it is set. The `Origin` check below stays on either
+way. It is what stops another website, open in a tailnet device's browser,
+from writing to the clipboard; scripts send no `Origin` and are let through.
+
+The rest of this section describes `REQUIRE_LOGIN=true`, the default.
+
 Session cookie for browsers: the password is SHA-256'd and compared with
 `subtle.ConstantTimeCompare`, and the cookie holds `expiry|HMAC(secret, expiry)`,
 `HttpOnly`, `SameSite=Lax`, `Secure` unless disabled. 30 day expiry, because
@@ -201,11 +211,12 @@ the one `tailscale serve` appends; anything to its left came from the client.
 cd clipbridge && go test ./...
 ```
 
-46 tests: the ring and its cap, byte accounting, expiry and the 410/404
+52 tests: the ring and its cap, byte accounting, expiry and the 410/404
 distinction, both caps with their status codes, the no-filesystem guarantee,
 cookie forgery and expiry, login rate limiting, foreign-origin rejection over
 both HTTP and the WebSocket, snapshot-on-connect, echo suppression, and a
-stalled client being dropped without blocking the hub.
+stalled client being dropped without blocking the hub, plus the
+REQUIRE_LOGIN=false mode keeping its origin check.
 
 The frontend was driven in Chrome as well: login, live text sync between two
 tabs, upload with its countdown, download, the QR overlay, and a clean console.

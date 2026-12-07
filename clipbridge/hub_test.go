@@ -10,6 +10,7 @@ import (
 func testConfig() *Config {
 	sum := sha256.Sum256([]byte("hunter2"))
 	return &Config{
+		RequireLogin:   true,
 		PasswordSHA256: hex.EncodeToString(sum[:]),
 		SessionSecret:  []byte("test-secret-0123456789"),
 		APIToken:       "test-token-0123456789",

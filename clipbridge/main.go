@@ -32,6 +32,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if !cfg.RequireLogin {
+		slog.Warn("REQUIRE_LOGIN=false: no password or API key; anyone who can reach this port can read and write the clipboard")
+	}
 
 	static, err := fs.Sub(webFS, "web")
 	if err != nil {
@@ -64,6 +67,7 @@ func run() error {
 		slog.Info("clipbridge listening",
 			"addr", cfg.ListenAddr,
 			"origins", cfg.AllowedOrigins,
+			"requireLogin", cfg.RequireLogin,
 			"fileTTL", cfg.FileTTL,
 			"maxFile", humanBytes(cfg.MaxFileBytes),
 			"maxTotal", humanBytes(cfg.MaxTotalBytes),

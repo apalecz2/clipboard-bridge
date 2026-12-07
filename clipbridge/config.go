@@ -12,6 +12,11 @@ import (
 // startup. Everything is validated up front so a misconfigured container fails
 // immediately rather than at the first upload.
 type Config struct {
+	// RequireLogin gates the browser behind the shared password and scripts
+	// behind X-API-Key. With it off, reaching the port is the only check:
+	// meant for a deployment that is already private, such as one behind
+	// `tailscale serve`, where the network decides who gets in.
+	RequireLogin   bool
 	PasswordSHA256 string
 	SessionSecret  []byte
 	APIToken       string
@@ -31,28 +36,13 @@ func LoadConfig() (*Config, error) {
 	c := &Config{}
 	var err error
 
-	if c.PasswordSHA256, err = requiredEnv("APP_PASSWORD_SHA256"); err != nil {
+	if c.RequireLogin, err = envBool("REQUIRE_LOGIN", true); err != nil {
 		return nil, err
 	}
-	c.PasswordSHA256 = strings.ToLower(strings.TrimSpace(c.PasswordSHA256))
-	if len(c.PasswordSHA256) != 64 {
-		return nil, fmt.Errorf("APP_PASSWORD_SHA256 must be 64 hex characters, got %d", len(c.PasswordSHA256))
-	}
-
-	secret, err := requiredEnv("SESSION_SECRET")
-	if err != nil {
-		return nil, err
-	}
-	if len(secret) < 16 {
-		return nil, fmt.Errorf("SESSION_SECRET must be at least 16 characters")
-	}
-	c.SessionSecret = []byte(secret)
-
-	if c.APIToken, err = requiredEnv("API_AUTH_TOKEN"); err != nil {
-		return nil, err
-	}
-	if len(c.APIToken) < 16 {
-		return nil, fmt.Errorf("API_AUTH_TOKEN must be at least 16 characters")
+	if c.RequireLogin {
+		if err := c.loadCredentials(); err != nil {
+			return nil, err
+		}
 	}
 
 	origins, err := requiredEnv("ALLOWED_ORIGINS")
@@ -123,6 +113,37 @@ func LoadConfig() (*Config, error) {
 	}
 
 	return c, nil
+}
+
+// loadCredentials reads the three secrets that only matter when login is
+// required. With REQUIRE_LOGIN=false they are ignored entirely, so a
+// leftover placeholder cannot stop the container from starting.
+func (c *Config) loadCredentials() error {
+	var err error
+	if c.PasswordSHA256, err = requiredEnv("APP_PASSWORD_SHA256"); err != nil {
+		return err
+	}
+	c.PasswordSHA256 = strings.ToLower(strings.TrimSpace(c.PasswordSHA256))
+	if len(c.PasswordSHA256) != 64 {
+		return fmt.Errorf("APP_PASSWORD_SHA256 must be 64 hex characters, got %d", len(c.PasswordSHA256))
+	}
+
+	secret, err := requiredEnv("SESSION_SECRET")
+	if err != nil {
+		return err
+	}
+	if len(secret) < 16 {
+		return fmt.Errorf("SESSION_SECRET must be at least 16 characters")
+	}
+	c.SessionSecret = []byte(secret)
+
+	if c.APIToken, err = requiredEnv("API_AUTH_TOKEN"); err != nil {
+		return err
+	}
+	if len(c.APIToken) < 16 {
+		return fmt.Errorf("API_AUTH_TOKEN must be at least 16 characters")
+	}
+	return nil
 }
 
 // OriginHosts returns the host[:port] of each allowed origin, for the

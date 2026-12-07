@@ -47,8 +47,12 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// Authenticated reports whether a request carries valid credentials.
+// Authenticated reports whether a request carries valid credentials. With
+// login disabled every request does.
 func (a *Auth) Authenticated(r *http.Request) bool {
+	if !a.cfg.RequireLogin {
+		return true
+	}
 	if key := r.Header.Get("X-API-Key"); key != "" {
 		if subtle.ConstantTimeCompare([]byte(key), []byte(a.cfg.APIToken)) == 1 {
 			return true
@@ -62,6 +66,10 @@ func (a *Auth) Authenticated(r *http.Request) bool {
 
 // HandleLogin exchanges the shared password for a session cookie.
 func (a *Auth) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	if !a.cfg.RequireLogin {
+		writeJSONError(w, http.StatusNotFound, "login is disabled (REQUIRE_LOGIN=false)")
+		return
+	}
 	ip := clientIP(r)
 	if !a.limiter.allow(ip) {
 		writeJSONError(w, http.StatusTooManyRequests, "too many attempts, wait a minute")
@@ -121,7 +129,12 @@ func (a *Auth) HandleMe(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
+	// loginRequired tells the frontend whether a "Sign out" button means
+	// anything.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"loginRequired": a.cfg.RequireLogin,
+	})
 }
 
 // sessionValue builds "expiry|HMAC-SHA256(secret, expiry)".

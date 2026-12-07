@@ -126,7 +126,11 @@
 
   function probe() {
     fetch('/api/auth/me', { credentials: 'same-origin' }).then(function (res) {
-      if (res.ok) showApp(); else showGate();
+      if (!res.ok) { showGate(); return; }
+      return res.json().then(function (me) {
+        // With REQUIRE_LOGIN=false there is no session to end.
+        el.logout.hidden = me && me.loginRequired === false;
+      }, function () { /* older server: keep the button */ }).then(showApp);
     }).catch(function () { showGate(); });
   }
 
